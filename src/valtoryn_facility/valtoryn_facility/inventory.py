@@ -176,7 +176,14 @@ class InventoryManager:
                 )
             )
         self.movements.reverse()
-        self._mov_seq = len(self.movements)
+        # Continue from the highest stored ID, not the number of rows loaded
+        # above (capped at 200): reusing an ID would overwrite that movement.
+        # Compare the numeric suffix so MOV-100000 sorts after MOV-99999.
+        row = self._conn.execute(
+            "SELECT MAX(CAST(SUBSTR(movement_id, 5) AS INTEGER)) "
+            "FROM inventory_movements WHERE movement_id LIKE 'MOV-%'"
+        ).fetchone()
+        self._mov_seq = int(row[0]) if row and row[0] is not None else 0
 
     def _persist_item(self, item: InventoryItem) -> None:
         if self._conn is None:
@@ -203,7 +210,7 @@ class InventoryManager:
         if self._conn is not None:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO inventory_movements
+                INSERT INTO inventory_movements
                 (movement_id, timestamp, sku, movement_type, delta, quantity_after,
                  robot_id, order_id, location_node, barcode_scanned, verified, note)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

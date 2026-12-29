@@ -14,6 +14,7 @@ Tests real functionality (never stubbed pass-throughs):
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -168,6 +169,39 @@ class TestInventoryManager(unittest.TestCase):
             self.assertEqual(inv2.items[low_sku].quantity, before_qty + 15)
             self.assertGreaterEqual(len(inv2.recent_movements()), 3)
             inv2.close()
+
+    def test_movements_survive_restart_past_the_loaded_window(self) -> None:
+        # More movements than the 200 loaded on restart: new IDs must
+        # continue past the highest stored ID instead of reusing one and
+        # overwriting its row.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "inv.db"
+            inv = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            sku = sorted(inv.items)[0]
+            for i in range(301):
+                inv.replenish(sku, 1, timestamp=float(i))
+            inv.close()
+
+            inv2 = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            for i in range(50):
+                inv2.replenish(sku, 1, timestamp=1000.0 + i)
+            inv2.close()
+
+            conn = sqlite3.connect(db)
+            try:
+                count, distinct_ids = conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT movement_id) "
+                    "FROM inventory_movements"
+                ).fetchone()
+                highest = conn.execute(
+                    "SELECT MAX(CAST(SUBSTR(movement_id, 5) AS INTEGER)) "
+                    "FROM inventory_movements"
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(count, 351)
+            self.assertEqual(distinct_ids, 351)
+            self.assertEqual(highest, 351)
 
 
 class TestTwinEngineAndScenarios(unittest.TestCase):
